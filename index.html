@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>粗大ゴミ価格判別アプリ - 画像アップロード機能付き</title>
+    <title>粗大ゴミ価格判別アプリ - 背面カメラ対応</title>
     <meta charset="utf-8">
     <style>
         body { font-family: Arial, sans-serif; text-align: center; margin-top: 20px; }
@@ -13,10 +13,10 @@
             max-height: 300px;
             overflow: hidden; 
         }
-        #image-container img { max-width: 100%; height: auto; }
+        video, img { width: 100%; height: auto; }
         #controls button, input[type="file"] { margin: 10px; padding: 10px 20px; font-size: 16px; }
         #price-output { font-size: 3em; color: red; font-weight: bold; margin-top: 20px; }
-        #confidence-output { font-size: 1.2em; color: gray; margin-top: 5px; } /* 確信度表示のスタイル */
+        #confidence-output { font-size: 1.2em; color: gray; margin-top: 5px; }
         .active-display { display: inline-block !important; } 
     </style>
 </head>
@@ -29,36 +29,36 @@
     </div>
 
     <div id="webcam-container"></div>
-    
     <div id="image-container">
         <img id="uploadedImageDisplay" src="" alt="アップロードされた画像" style="display: none;">
     </div>
 
     <h3>予想される処分費用:</h3>
     <div id="price-output">---</div>
-    <div id="confidence-output"></div> 
-    
+    <div id="confidence-output"></div>
+
+    <!-- TensorFlow.js と Teachable Machine -->
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
-    
+
     <script type="text/javascript">
-        const URL = "./model/"; 
+        const URL = "./model/";
 
-        let model, webcam, maxPredictions;
-        let currentDisplayMode = 'webcam'; 
-        let isPredicting = false; // 負荷軽減のためのフラグ
+        let model, maxPredictions;
+        let currentDisplayMode = 'webcam';
+        let videoStream;
+        let isPredicting = false;
 
-        // DOM要素の取得
+        // DOM要素取得
         const webcamContainer = document.getElementById('webcam-container');
         const imageContainer = document.getElementById('image-container');
         const uploadedImageDisplay = document.getElementById('uploadedImageDisplay');
         const priceElement = document.getElementById('price-output');
+        const confidenceElement = document.getElementById('confidence-output');
         const startWebcamBtn = document.getElementById('startWebcamBtn');
         const uploadImageInput = document.getElementById('uploadImage');
-        // 🌟 追加 🌟
-        const confidenceElement = document.getElementById('confidence-output'); 
 
-        // 1. モデルとカメラのセットアップ
+        // ✅ モデル読み込み＆背面カメラ起動
         async function init() {
             const modelURL = URL + "model.json";
             const metadataURL = URL + "metadata.json";
@@ -66,53 +66,89 @@
             model = await tmImage.load(modelURL, metadataURL);
             maxPredictions = model.getTotalClasses();
 
-            const flip = true; 
-            webcam = new tmImage.Webcam(300, 300, flip); 
-            await webcam.setup();
-            
-            startWebcam(); 
+            await startWebcam(); // 背面カメラ起動
         }
 
-        // カメラモードに切り替える関数
+        // ✅ 背面カメラを優先して起動する関数
         async function startWebcam() {
-            // カメラモードへの切り替え処理...
-            if (webcam.canvas.parentElement) {
-                webcam.pause(); // 既存のカメラ映像を一時停止
+            if (videoStream) {
+                const tracks = videoStream.getTracks();
+                tracks.forEach(track => track.stop());
             }
-            
-            webcamContainer.classList.add('active-display');
-            imageContainer.classList.remove('active-display');
-            uploadedImageDisplay.style.display = 'none';
 
-            webcamContainer.innerHTML = ''; 
-            webcamContainer.appendChild(webcam.canvas);
-            await webcam.play();
-            currentDisplayMode = 'webcam';
-            loop(); 
+            const video = document.createElement("video");
+            video.width = 300;
+            video.height = 300;
+            video.autoplay = true;
+            video.playsInline = true;
+
+            webcamContainer.innerHTML = "";
+            webcamContainer.appendChild(video);
+            webcamContainer.classList.add("active-display");
+            imageContainer.classList.remove("active-display");
+            uploadedImageDisplay.style.display = "none";
+
+            try {
+                // 🎥 背面カメラを優先
+                videoStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { exact: "environment" } },
+                    audio: false
+                });
+                video.srcObject = videoStream;
+                video.onloadeddata = () => {
+                    currentDisplayMode = 'webcam';
+                    loop(video);
+                };
+            } catch (err) {
+                console.warn("背面カメラが使用できません。前面カメラに切り替えます:", err);
+                videoStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: "user" },
+                    audio: false
+                });
+                video.srcObject = videoStream;
+                video.onloadeddata = () => {
+                    currentDisplayMode = 'webcam';
+                    loop(video);
+                };
+            }
+
             priceElement.innerHTML = "---";
-            confidenceElement.innerHTML = ""; // 画面リセット
+            confidenceElement.innerHTML = "";
         }
 
-        // ファイルアップロード時に呼ばれる関数
+        // ✅ カメラ映像を継続的に判別
+        async function loop(video) {
+            if (currentDisplayMode !== 'webcam') return;
+
+            if (!isPredicting) {
+                isPredicting = true;
+                const prediction = await model.predict(video);
+                updatePriceDisplay(prediction);
+                isPredicting = false;
+            }
+
+            requestAnimationFrame(() => loop(video));
+        }
+
+        // ✅ アップロード画像処理
         uploadImageInput.addEventListener('change', async (event) => {
             const file = event.target.files[0];
             if (!file) return;
 
-            // カメラを停止
-            if (webcam.canvas.parentElement) { 
-                webcam.pause();
+            if (videoStream) {
+                const tracks = videoStream.getTracks();
+                tracks.forEach(track => track.stop());
             }
+
             webcamContainer.classList.remove('active-display');
 
-            // ファイルを読み込み、画像として表示
             const reader = new FileReader();
             reader.onload = async (e) => {
                 uploadedImageDisplay.src = e.target.result;
                 uploadedImageDisplay.style.display = 'block';
                 imageContainer.classList.add('active-display');
                 currentDisplayMode = 'image';
-                
-                // 画像が読み込まれたら判別
+
                 await predictFromImage(uploadedImageDisplay);
             };
             reader.readAsDataURL(file);
@@ -120,65 +156,37 @@
 
         startWebcamBtn.addEventListener('click', startWebcam);
 
-
-        // 2. 判別処理を繰り返すメインループ (カメラ用)
-        async function loop() {
-            if (currentDisplayMode !== 'webcam') {
-                return; 
-            }
-            webcam.update();
-
-            // 🌟 処理負荷軽減のための修正 🌟
-            if (!isPredicting) {
-                isPredicting = true;
-                await predictFromWebcam();
-                isPredicting = false; 
-            }
-            
-            window.requestAnimationFrame(loop);
-        }
-
-        // 3. 🌟 カメラからの判別と価格表示のコアロジック 🌟
-        async function predictFromWebcam() {
-            if (currentDisplayMode !== 'webcam') return;
-            const prediction = await model.predict(webcam.canvas);
-            updatePriceDisplay(prediction);
-        }
-
-        // 4. 🌟 ファイルからの判別と価格表示のコアロジック 🌟
+        // ✅ 画像から判別
         async function predictFromImage(imgElement) {
             const prediction = await model.predict(imgElement);
             updatePriceDisplay(prediction);
         }
 
-        // 判別結果を表示を更新する共通関数
+        // ✅ 判別結果を表示
         function updatePriceDisplay(prediction) {
             let highestProb = 0;
             let predictedPrice = "---";
-            let highestClassName = ""; 
+            let highestClassName = "";
 
-            // 最も確率の高いクラスを探す
             for (let i = 0; i < maxPredictions; i++) {
                 if (prediction[i].probability > highestProb) {
                     highestProb = prediction[i].probability;
                     predictedPrice = prediction[i].className;
-                    highestClassName = prediction[i].className; 
+                    highestClassName = prediction[i].className;
                 }
             }
 
-            const confidencePercentage = (highestProb * 100).toFixed(1); 
-            
-            // 🌟 DOM要素をグローバル変数で参照 🌟
-            if (highestProb > 0.7) { 
+            const confidencePercentage = (highestProb * 100).toFixed(1);
+
+            if (highestProb > 0.7) {
                 priceElement.innerHTML = `${predictedPrice}`;
-                confidenceElement.innerHTML = `(確信度: **${confidencePercentage}%**)`;
-            } 
-            else {
+                confidenceElement.innerHTML = `(確信度: ${confidencePercentage}%)`;
+            } else {
                 priceElement.innerHTML = "判別できませんでした。";
-                // 最も近かったクラス名とそのパーセントを表示
-                confidenceElement.innerHTML = `(最も近い結果: ${highestClassName} - **${confidencePercentage}%**)`; 
+                confidenceElement.innerHTML = `(最も近い結果: ${highestClassName} - ${confidencePercentage}%)`;
             }
         }
+
         window.onload = init;
     </script>
 </body>
